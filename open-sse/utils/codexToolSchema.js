@@ -54,6 +54,11 @@ function stripNode(node, stats) {
       changed = true;
       continue;
     }
+    if (key === "uniqueItems") {
+      stats.removed++;
+      changed = true;
+      continue;
+    }
     if (key === "properties" && value && typeof value === "object" && !Array.isArray(value)) {
       let propsChanged = false;
       const props = {};

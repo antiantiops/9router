@@ -186,6 +186,33 @@ describe("CodexExecutor tool normalization", () => {
     expect(tools[0].parameters.properties.literal.pattern).toBe("^\\\\p{Cc}$");
   });
 
+  it("strips uniqueItems recursively while preserving other schema fields and input", () => {
+    const sourceParameters = {
+      type: "object",
+      uniqueItems: true,
+      description: "keep",
+      properties: {
+        ids: { type: "array", uniqueItems: true, items: { type: "string", uniqueItems: true } },
+        nested: { type: "object", properties: { values: { type: "array", uniqueItems: false } } },
+      },
+      allOf: [{ properties: { tags: { type: "array", uniqueItems: true } } }],
+    };
+    const tools = normalizeTools([{ type: "function", name: "probe", parameters: sourceParameters }]);
+    const schema = tools[0].parameters;
+
+    expect(schema).toEqual({
+      type: "object",
+      description: "keep",
+      properties: {
+        ids: { type: "array", items: { type: "string" } },
+        nested: { type: "object", properties: { values: { type: "array" } } },
+      },
+      allOf: [{ properties: { tags: { type: "array" } } }],
+    });
+    expect(sourceParameters.properties.ids.uniqueItems).toBe(true);
+    expect(sourceParameters.uniqueItems).toBe(true);
+  });
+
   it("sanitizes nested namespace function schemas", () => {
     const tools = normalizeTools([{
       type: "namespace",
