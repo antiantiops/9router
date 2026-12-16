@@ -63,6 +63,50 @@ const creds = { apiKey: "k" };
 
 beforeEach(() => fetchMock.mockReset());
 
+it("bounds stalled wrapper bodies and forwards 504 without retry", async () => {
+  const ex = makeExec({ baseUrl: "https://x/api" });
+  const opts = { model: "m", body: {}, credentials: creds, stream: false, wrapperTimeoutMs: 50 };
+  fetchMock.mockResolvedValueOnce(new Response("timeout", { status: 504 }))
+    .mockImplementationOnce((_url, { signal }) => new Response(new ReadableStream({
+      start(controller) { signal.addEventListener("abort", () => controller.error(signal.reason)); },
+    })));
+  const { response } = await ex.execute(opts);
+  expect(response.status).toBe(504);
+  expect(await response.text()).toBe("timeout");
+  await expect(ex.execute(opts)).rejects.toThrow("Wrapper timed out after 50 ms");
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+});
+
+it("keeps wrapper timeout active across delayed fetch attempts", async () => {
+  vi.useFakeTimers();
+  try {
+    const ex = makeExec({ baseUrl: "https://x/api", retry: { 502: { attempts: 3, delayMs: 1 } } });
+    fetchMock
+      .mockImplementationOnce((_url, { signal }) => new Promise((resolve, reject) => {
+        const timer = setTimeout(() => resolve(res(200)), 90000);
+        signal.addEventListener("abort", () => {
+          clearTimeout(timer);
+          reject(signal.reason);
+        }, { once: true });
+      }))
+      .mockImplementationOnce((_url, { signal }) => new Promise((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      }));
+
+    const pending = ex.execute({ model: "m", body: {}, credentials: creds, stream: false, wrapperTimeoutMs: 120000 });
+    await vi.advanceTimersByTimeAsync(90000);
+    await expect(pending).resolves.toBeDefined();
+
+    const timedOut = ex.execute({ model: "m", body: {}, credentials: creds, stream: false, wrapperTimeoutMs: 120000 });
+    const rejected = expect(timedOut).rejects.toThrow("Wrapper timed out after 120000 ms");
+    await vi.advanceTimersByTimeAsync(120000);
+    await rejected;
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 describe("BaseExecutor.execute — retry by status (config-driven)", () => {
   it("retries 502 `attempts` times then succeeds", async () => {
     const ex = makeExec({ baseUrl: "https://x/api", retry: { 502: { attempts: 3, delayMs: 0 } } });

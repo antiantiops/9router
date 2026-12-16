@@ -133,6 +133,31 @@ describe("chat (/v1/chat/completions, /v1/messages, /v1/responses all use handle
     for (const m of ["Main", "openai/model-a", "openai/model-b"]) expect((await chat(m, "sk-empty")).status).toBe(403);
     expect(mocks.handleChatCore).not.toHaveBeenCalled();
   });
+  it("shares high-english budget across nested wrappers and stops on expiry", async () => {
+    const n = fx.combos.length;
+    fx.combos.push({ id: "nested", name: "Nested", models: ["gemini-wrapper/model-a", "gw-tmuoihai2/model-b"] },
+      { id: "high", name: "high-english", models: ["Nested", "openai/model-c"] });
+    const timer = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(timer.signal);
+    try {
+      expect((await chat("high-english", "sk-open")).status).toBe(200);
+      expect(timeout).toHaveBeenCalledWith(540000);
+      const calls = mocks.handleChatCore.mock.calls.map(([opts]) => opts);
+      expect(calls.map(c => c.modelInfo.model)).toEqual(["model-a", "model-b"]);
+      expect(calls.map(c => c.wrapperTimeoutMs)).toEqual([120000, 120000]);
+      expect(calls[0].budgetSignal).toBeInstanceOf(AbortSignal);
+      expect(calls[1].budgetSignal).toBe(calls[0].budgetSignal);
+      mocks.handleChatCore.mockImplementationOnce(async () => {
+        timer.abort();
+        return { success: false, status: 502, response: new Response(null, { status: 502 }) };
+      });
+      expect((await chat("high-english", "sk-open")).status).toBe(504);
+      expect(mocks.handleChatCore).toHaveBeenCalledTimes(3);
+    } finally {
+      timeout.mockRestore();
+      fx.combos.length = n;
+    }
+  });
   it("restricted key on an allowed combo still fails over from an erroring member to the next", async () => {
     const r = await chat("Main", "sk-combo");
     expect(r.status).toBe(200);
