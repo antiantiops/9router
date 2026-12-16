@@ -65,6 +65,10 @@ export const EMPTY_PEEK_DEADLINE_MS = envMs("EMPTY_PEEK_DEADLINE_MS", 45 * 1000)
 
 // Fetch connect timeout: abort if upstream doesn't return response headers within this duration
 export const FETCH_CONNECT_TIMEOUT_MS = envMs("FETCH_CONNECT_TIMEOUT_MS", 60 * 1000);
+export const ENGLISH_BUDGET = {
+  combo: "high-english", totalMs: 540_000, wrapperMs: 120_000,
+  prefixes: ["gemini-wrapper/", "gw-tmuoihai2/"],
+};
 
 // MiniMax Code gateways can delay headers until generation has finished.
 export const MINIMAX_CODE_RESPONSE_HEADERS_TIMEOUT_MS = envMs(

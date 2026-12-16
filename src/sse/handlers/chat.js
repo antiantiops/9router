@@ -20,7 +20,7 @@ import { upstreamResponseHeaders } from "open-sse/utils/upstreamHeaders.js";
 import { handleComboChat, handleFusionChat, detectRequiredCapabilities } from "open-sse/services/combo.js";
 import { augmentModelsWithCapacityAdapter, withCapacityAdapterStripping, getActiveAdapterStrategy } from "open-sse/services/capacityAdapter.js";
 import { handleBypassRequest } from "open-sse/utils/bypassHandler.js";
-import { HTTP_STATUS } from "open-sse/config/runtimeConfig.js";
+import { ENGLISH_BUDGET, HTTP_STATUS } from "open-sse/config/runtimeConfig.js";
 import { detectFormatByEndpoint } from "open-sse/translator/formats.js";
 import { resolveSessionIdentity } from "open-sse/utils/sessionManager.js";
 import * as log from "../utils/logger.js";
@@ -167,7 +167,7 @@ export async function handleChat(request, clientRawRequest = null) {
     const comboStickyLimit = settings.comboStickyRoundRobinLimit;
     const comboCfg = comboStrategies[modelStr] || {};
     log.info("CHAT", `Combo "${modelStr}" with ${augmentedModels.length} models (strategy: ${comboStrategy}, sticky: ${comboStickyLimit})`);
-    return handleComboChat({
+    const dispatch = () => handleComboChat({
       body,
       models: augmentedModels,
       handleSingleModel: withCapacityAdapterStripping(
@@ -191,6 +191,21 @@ export async function handleChat(request, clientRawRequest = null) {
           })
         : null,
     });
+    if (modelStr !== ENGLISH_BUDGET.combo || comboStrategy !== "fallback") return dispatch();
+    const deadline = AbortSignal.timeout(ENGLISH_BUDGET.totalMs);
+    const budgetSignal = request.signal ? AbortSignal.any([request.signal, deadline]) : deadline;
+    clientRawRequest = { ...clientRawRequest, budgetSignal };
+    if (budgetSignal.aborted) return budgetExpired();
+    let onAbort;
+    const expired = new Promise(resolve => {
+      onAbort = () => resolve(budgetExpired());
+      budgetSignal.addEventListener("abort", onAbort, { once: true });
+    });
+    try {
+      return await Promise.race([dispatch(), expired]);
+    } finally {
+      budgetSignal.removeEventListener("abort", onAbort);
+    }
   }
 
   // Single model request — may still switch to a capacity-adapter model if the
@@ -215,10 +230,16 @@ export async function handleChat(request, clientRawRequest = null) {
   return handleSingleModelChat(body, modelStr, clientRawRequest, request, apiKey, contextMarker ? `${modelStr.slice(modelStr.indexOf("/") + 1)}[${contextMarker}]` : null);
 }
 
+function budgetExpired() {
+  return errorResponse(HTTP_STATUS.GATEWAY_TIMEOUT, "Combo deadline exceeded or client disconnected");
+}
+
 /**
  * Handle single model chat request
  */
 async function handleSingleModelChat(body, modelStr, clientRawRequest = null, request = null, apiKey = null, requestedModel = null) {
+  const budget = clientRawRequest?.budgetSignal;
+  if (budget?.aborted) return budgetExpired();
   const modelInfo = await getModelInfo(modelStr);
 
   // If provider is null, this might be a combo name - check and handle
@@ -305,6 +326,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
   let lastHeaders = null;
 
   while (true) {
+    if (budget?.aborted) return budgetExpired();
     const credentials = await getProviderCredentials(provider, excludeConnectionIds, model, { requestedModel: requestedModel || model });
 
     // All accounts unavailable
@@ -341,7 +363,11 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     const { active, presets } = chatSettings.customPromptConfig || {};
     const promptPreset = chatSettings.customPromptEnabled && presets?.find(p => p.name === active);
     const providerThinking = (chatSettings.providerThinking || {})[provider] || null;
+    if (budget?.aborted) return budgetExpired();
     const result = await handleChatCore({
+      budgetSignal: budget,
+      wrapperTimeoutMs: budget && ENGLISH_BUDGET.prefixes.some(prefix => modelStr.startsWith(prefix))
+        ? ENGLISH_BUDGET.wrapperMs : undefined,
       body: { ...body, model: `${provider}/${model}` },
       modelInfo: { provider, model },
       credentials: refreshedCredentials,
@@ -389,6 +415,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       }
     });
 
+    if (budget?.aborted) return budgetExpired();
     if (result.success) return result.response;
 
     // A request-scoped Claude failure (model-level 429, entitlement refusal,
