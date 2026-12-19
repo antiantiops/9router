@@ -167,11 +167,12 @@ export async function handleChat(request, clientRawRequest = null) {
     const comboStickyLimit = settings.comboStickyRoundRobinLimit;
     const comboCfg = comboStrategies[modelStr] || {};
     log.info("CHAT", `Combo "${modelStr}" with ${augmentedModels.length} models (strategy: ${comboStrategy}, sticky: ${comboStickyLimit})`);
+    const comboLookup = requiredCapabilities.size && augmentedModels.some((m) => !m.includes("/"))
+      ? Object.fromEntries((await getCombos()).map((c) => [c.name, c.models])) : null;
     const dispatch = () => handleComboChat({
       body,
       models: augmentedModels,
-      comboLookup: requiredCapabilities.size && augmentedModels.some((m) => !m.includes("/"))
-        ? Object.fromEntries((await getCombos()).map((c) => [c.name, c.models])) : null,
+      comboLookup,
       handleSingleModel: withCapacityAdapterStripping(
         (b, m) => handleSingleModelChat(b, m, clientRawRequest, request, apiKey),
         adapterAdded
