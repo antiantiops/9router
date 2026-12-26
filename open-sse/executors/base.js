@@ -97,7 +97,7 @@ export class BaseExecutor {
     return { status: response.status, message: bodyText || `HTTP ${response.status}` };
   }
 
-  async execute({ model, body, stream, credentials, signal, log, proxyOptions = null, providerOverrides = null, directFetch = null }) {
+  async execute({ model, body, stream, credentials, signal, wrapperTimeoutMs, log, proxyOptions = null, providerOverrides = null, directFetch = null }) {
     const fallbackCount = this.getFallbackCount();
     let lastError = null;
     let lastStatus = 0;
@@ -143,9 +143,10 @@ export class BaseExecutor {
 
       // Abort if upstream doesn't return response headers within connection timeout
       const connectCtrl = new AbortController();
-      const timeoutMs = this.config?.timeoutMs || FETCH_CONNECT_TIMEOUT_MS;
+      signal?.throwIfAborted();
+      const timeoutMs = wrapperTimeoutMs || this.config?.timeoutMs || FETCH_CONNECT_TIMEOUT_MS;
       const connectTimer = setTimeout(() => {
-        connectCtrl.abort(new Error(`Upstream did not send response headers within ${timeoutMs} ms`));
+        connectCtrl.abort(new Error(wrapperTimeoutMs ? `Wrapper timed out after ${timeoutMs} ms` : `Upstream did not send response headers within ${timeoutMs} ms`));
       }, timeoutMs);
       const mergedSignal = signal ? AbortSignal.any([signal, connectCtrl.signal]) : connectCtrl.signal;
 
@@ -156,7 +157,7 @@ export class BaseExecutor {
         const effectiveProxyOptions = forceFreshSocketByUrl[urlIndex]
           ? { ...(proxyOptions || {}), forceFreshSocket: true }
           : proxyOptions;
-        const response = await proxyAwareFetch(url, {
+        let response = await proxyAwareFetch(url, {
           method: "POST",
           headers,
           body: bodyStr,
@@ -165,7 +166,12 @@ export class BaseExecutor {
           // fingerprint) override the direct path; proxies still take priority.
           ...(directFetch ? { directFetch } : {}),
         }, effectiveProxyOptions);
+        // English waits for complete JSON, not just response headers.
+        if (wrapperTimeoutMs && !stream && response.body) {
+          response = new Response(await response.arrayBuffer(), response);
+        }
         clearTimeout(connectTimer);
+        if (wrapperTimeoutMs) return { response, url, headers, transformedBody };
         const ct = response.headers?.get?.("content-type") || "";
         const cl = response.headers?.get?.("content-length") || "?";
         dbg("FETCH", `${this.provider.toUpperCase()} ← ${response.status} | ttft=${Date.now() - fetchT0}ms | ct=${ct} | cl=${cl}`);
@@ -194,6 +200,7 @@ export class BaseExecutor {
         clearTimeout(connectTimer);
         const isConnectTimeout = connectCtrl.signal.aborted && mergedSignal.reason === connectCtrl.signal.reason;
         if (isConnectTimeout) error = connectCtrl.signal.reason;
+        if (signal?.aborted || wrapperTimeoutMs) throw error;
         lastError = error;
         dbg("FETCH", `${this.provider.toUpperCase()} ✖ ${error.name}: ${error.message}${isConnectTimeout ? " (connect timeout)" : ""}`);
         // Connect timeout is internal — convert to retryable network error, don't propagate AbortError
